@@ -8,7 +8,11 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 import database
-from ai_classifier import classify_customer_message, match_employee_response_to_case
+from ai_classifier import (
+    classify_customer_message,
+    match_employee_response_to_case,
+    validate_employee_response_to_case,
+)
 from sla_engine import SLAEngine, seed_configured_entities
 from slack_client import SlackMessenger, get_channel_name
 from utils import env_int, iso_now, load_config
@@ -77,7 +81,22 @@ def handle_message_events(event, logger):  # noqa: ANN001
         if thread_ts and is_internal:
             case = database.find_case_by_thread(conn, channel_id, thread_ts)
             if case:
-                engine.record_first_response(conn, case, ts, response_source="thread_reply")
+                validation = validate_employee_response_to_case(
+                    text,
+                    dict(case),
+                    context={"channel_id": channel_id, "employee_user_id": user_id},
+                )
+                if validation["is_response"]:
+                    engine.record_first_response(
+                        conn,
+                        case,
+                        ts,
+                        response_source="thread_reply",
+                        response_match_reason=validation.get("reason"),
+                        response_match_confidence=validation.get("confidence"),
+                    )
+                else:
+                    logger.info("Ignoring non-substantive thread reply: %s", validation["reason"])
             return
 
         if thread_ts:

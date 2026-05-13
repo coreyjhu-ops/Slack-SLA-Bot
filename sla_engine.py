@@ -3,18 +3,20 @@ from __future__ import annotations
 import os
 import logging
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import database
-from slack_client import SlackMessenger
 from utils import env_int, iso_now, parse_iso, resolve_env_ref, slack_ts_to_datetime, utc_now
+
+if TYPE_CHECKING:
+    from slack_client import SlackMessenger
 
 
 logger = logging.getLogger(__name__)
 
 
 class SLAEngine:
-    def __init__(self, config: dict[str, Any], messenger: SlackMessenger):
+    def __init__(self, config: dict[str, Any], messenger: "SlackMessenger"):
         self.config = config
         self.messenger = messenger
         # Demo SLA timing is intentionally compressed and configurable.
@@ -79,6 +81,11 @@ class SLAEngine:
         ai_reason: str | None = None,
         classifier_source: str = "rule_based",
     ) -> str:
+        existing = database.find_case_by_customer_message(conn, channel_id, ts)
+        if existing:
+            logger.info("Skipping duplicate Slack event for existing case %s", existing["case_id"])
+            return existing["case_id"]
+
         created_at = slack_ts_to_datetime(ts)
         due_at = created_at + timedelta(seconds=self.sla_due_seconds)
         case = {
@@ -119,7 +126,7 @@ class SLAEngine:
         response_match_reason: str | None = None,
         response_match_confidence: float | None = None,
     ) -> bool:
-        if case["status"] != "open":
+        if case["status"] not in {"open", "breached"}:
             return False
         response_at = slack_ts_to_datetime(response_ts)
         created_at = parse_iso(case["created_at"])

@@ -20,6 +20,83 @@ GEMINI_ENDPOINT = (
 VALID_SENTIMENTS = {"positive", "neutral", "negative"}
 VALID_PRIORITIES = {"low", "medium", "high"}
 CHANNEL_MATCH_CONFIDENCE_THRESHOLD = 0.75
+THREAD_RESPONSE_CONFIDENCE_THRESHOLD = 0.55
+NON_RESPONSE_PHRASES = {
+    "ok",
+    "okay",
+    "thanks",
+    "thank you",
+    "got it",
+    "sounds good",
+    "will do",
+    "noted",
+}
+EMPLOYEE_ACTION_TERMS = (
+    "checking",
+    "looking into",
+    "investigating",
+    "reviewing",
+    "working on",
+    "fixed",
+    "resolved",
+    "updated",
+    "rerunning",
+    "restarting",
+    "escalated",
+    "opened a ticket",
+    "will update",
+)
+STOPWORDS = {
+    "about",
+    "again",
+    "could",
+    "from",
+    "have",
+    "help",
+    "into",
+    "that",
+    "their",
+    "there",
+    "this",
+    "with",
+    "would",
+    "your",
+}
+
+
+def _coerce_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes"}
+    return bool(value)
+
+
+def _tokens(text: str) -> set[str]:
+    normalized = "".join(char.lower() if char.isalnum() else " " for char in text or "")
+    return {
+        token
+        for token in normalized.split()
+        if len(token) > 3 and token not in STOPWORDS
+    }
+
+
+def _looks_like_substantive_response(employee_text: str, customer_text: str) -> tuple[bool, float, str]:
+    normalized = " ".join((employee_text or "").strip().lower().split())
+    if not normalized:
+        return False, 0.0, "Employee reply is empty."
+    if normalized in NON_RESPONSE_PHRASES:
+        return False, 0.1, "Employee reply is only an acknowledgement."
+
+    action_matched = any(term in normalized for term in EMPLOYEE_ACTION_TERMS)
+    overlap = _tokens(employee_text) & _tokens(customer_text)
+    if action_matched and overlap:
+        return True, 0.72, "Employee reply includes an action and references the customer issue."
+    if action_matched:
+        return True, 0.62, "Employee reply includes a concrete support action."
+    if len(normalized.split()) >= 8 and overlap:
+        return True, 0.58, "Employee reply contains enough detail and references the customer issue."
+    return False, 0.2, "Employee reply does not clearly address the customer issue."
 
 
 def _rule_based_customer_classification(text: str, reason_prefix: str | None = None) -> dict[str, Any]:
@@ -136,7 +213,7 @@ Context: {json.dumps(context or {})}
     try:
         result = _gemini_json_with_retry(prompt)
         normalized = {
-            "needs_response": bool(result.get("needs_response")),
+            "needs_response": _coerce_bool(result.get("needs_response")),
             "sentiment": str(result.get("sentiment", "neutral")).lower(),
             "priority": str(result.get("priority", "medium")).lower(),
             "reason": str(result.get("reason", "Gemini classification."))[:500],
@@ -151,6 +228,54 @@ Context: {json.dumps(context or {})}
     except Exception as exc:
         fallback = _rule_based_customer_classification(text, f"Gemini fallback: {exc}.")
         logger.info("Customer classification result: %s", fallback)
+        return fallback
+
+
+def validate_employee_response_to_case(
+    employee_text: str,
+    case: dict[str, Any],
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate that an employee reply is substantive enough to stop the SLA clock."""
+    customer_text = case.get("message_text") or ""
+    prompt = f"""
+You are validating whether an employee Slack reply is a real first response to a customer SLA case.
+Return JSON only. Do not include markdown, comments, or extra text.
+
+A valid first response should acknowledge or address the customer's issue with a concrete next step, investigation, fix, or clarifying question.
+Short acknowledgements such as "ok", "thanks", "got it", or unrelated comments are not valid.
+
+Allowed output:
+- is_response: true or false
+- confidence: number between 0 and 1
+- reason: short plain-English explanation
+
+Customer message: {json.dumps(customer_text)}
+Employee reply: {json.dumps(employee_text)}
+Context: {json.dumps(context or {})}
+""".strip()
+
+    try:
+        result = _gemini_json_with_retry(prompt)
+        confidence = float(result.get("confidence", 0) or 0)
+        normalized = {
+            "is_response": _coerce_bool(result.get("is_response"))
+            and confidence >= THREAD_RESPONSE_CONFIDENCE_THRESHOLD,
+            "confidence": max(0.0, min(1.0, confidence)),
+            "reason": str(result.get("reason", "Gemini response validation."))[:500],
+            "classifier_source": "gemini",
+        }
+        logger.info("Employee thread response validation result: %s", normalized)
+        return normalized
+    except Exception as exc:
+        is_response, confidence, reason = _looks_like_substantive_response(employee_text, customer_text)
+        fallback = {
+            "is_response": is_response,
+            "confidence": confidence,
+            "reason": f"Rule-based thread validation after Gemini fallback: {reason} {exc}",
+            "classifier_source": "rule_based",
+        }
+        logger.info("Employee thread response validation result: %s", fallback)
         return fallback
 
 
@@ -203,7 +328,7 @@ Context: {json.dumps(context or {})}
         matched_case_id = result.get("matched_case_id")
         confidence = float(result.get("confidence", 0) or 0)
         normalized = {
-            "is_response": bool(result.get("is_response"))
+            "is_response": _coerce_bool(result.get("is_response"))
             and matched_case_id in allowed_ids
             and confidence >= CHANNEL_MATCH_CONFIDENCE_THRESHOLD,
             "matched_case_id": matched_case_id if matched_case_id in allowed_ids else None,

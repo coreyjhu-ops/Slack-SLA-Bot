@@ -49,10 +49,13 @@ Important behavior:
 Slack thread reply event
   -> app.py
   -> database.find_case_by_thread
+  -> ai_classifier.validate_employee_response_to_case
   -> sla_engine.record_first_response
   -> database.mark_first_response(response_source='thread_reply')
   -> slack_client.post_first_response_recorded
 ```
+
+Short acknowledgements and unrelated replies do not stop the SLA clock. Gemini is used when available; a deterministic fallback accepts concrete support actions such as investigating, checking, fixing, rerunning, or escalating the issue.
 
 ### Internal top-level channel reply
 
@@ -188,6 +191,19 @@ Important `sla_cases` fields:
 - `resolved_at`
 
 `database.init_db()` runs additive migrations for newer columns, so an existing local SQLite file can be upgraded without dropping data.
+
+Lifecycle states:
+
+- `open`: waiting for a valid employee first response.
+- `acknowledged`: valid first response recorded before the due time.
+- `breached`: due time passed and the case was escalated.
+- `recovered`: valid first response recorded after the due time or after breach escalation.
+
+Idempotency:
+
+- `messages` has a unique index on `(slack_channel_id, slack_message_ts)`.
+- `sla_cases` has a unique index on `(slack_channel_id, customer_message_ts)`.
+- Duplicate Slack deliveries are ignored instead of creating duplicate messages, cases, or case-created notifications.
 
 ## Dashboard Design
 

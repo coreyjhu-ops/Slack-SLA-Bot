@@ -91,7 +91,7 @@ def pct(value: float) -> str:
 
 
 def compliance_rate(df: pd.DataFrame) -> float:
-    completed = df[df["status"].isin(["acknowledged", "breached"])]
+    completed = df[df["status"].isin(["acknowledged", "breached", "recovered"])]
     if completed.empty:
         return 0.0
     met = completed[completed["breached"] == 0]
@@ -129,6 +129,7 @@ def status_badge(row: pd.Series) -> str:
         "open": "badge-open",
         "acknowledged": "badge-acknowledged",
         "breached": "badge-breached",
+        "recovered": "badge-warning",
     }
     return f'<span class="badge {classes.get(status, "badge-neutral")}">{status.title()}</span>'
 
@@ -213,10 +214,15 @@ if breached_filter == "Breached":
 elif breached_filter == "Not breached":
     filtered = filtered[filtered["breached"] == 0]
 
+if filtered.empty:
+    st.info("No cases match the current filters.")
+    st.stop()
+
 total_cases = len(filtered)
 open_cases = len(filtered[filtered["status"] == "open"])
 ack_cases = len(filtered[filtered["status"] == "acknowledged"])
 breached_cases = len(filtered[filtered["status"] == "breached"])
+recovered_cases = len(filtered[filtered["status"] == "recovered"])
 avg_response = filtered["response_time_seconds"].dropna().mean()
 
 st.subheader("SLA Health")
@@ -228,7 +234,7 @@ with kpi_cols[1]:
 with kpi_cols[2]:
     metric_card("Acknowledged", ack_cases, "First response found")
 with kpi_cols[3]:
-    metric_card("Breached", breached_cases, "Escalated cases")
+    metric_card("Breached", breached_cases, f"{recovered_cases} recovered after breach")
 with kpi_cols[4]:
     metric_card("Compliance rate", pct(compliance_rate(filtered)), "Closed cases within SLA")
 with kpi_cols[5]:
@@ -277,16 +283,18 @@ employee = (
     .agg(
         assigned_cases=("case_id", "count"),
         acknowledged_cases=("status", lambda s: (s == "acknowledged").sum()),
-        breached_cases=("breached", "sum"),
+        recovered_cases=("status", lambda s: (s == "recovered").sum()),
+        open_cases=("status", lambda s: (s == "open").sum()),
+        breached_cases=("status", lambda s: (s == "breached").sum()),
         avg_first_response_seconds=("response_time_seconds", "mean"),
     )
     .reset_index()
     .rename(columns={"assigned_owner_user_id": "employee"})
 )
+employee["completed_cases"] = employee["assigned_cases"] - employee["open_cases"]
+employee["met_cases"] = employee["acknowledged_cases"]
 employee["sla_compliance_rate"] = employee.apply(
-    lambda row: 0
-    if row["assigned_cases"] == 0
-    else (row["assigned_cases"] - row["breached_cases"]) / row["assigned_cases"],
+    lambda row: 0 if row["completed_cases"] == 0 else row["met_cases"] / row["completed_cases"],
     axis=1,
 )
 employee["avg_first_response"] = employee["avg_first_response_seconds"].apply(seconds_to_label)
@@ -296,7 +304,9 @@ st.dataframe(
         [
             "employee",
             "assigned_cases",
+            "completed_cases",
             "acknowledged_cases",
+            "recovered_cases",
             "breached_cases",
             "avg_first_response",
             "sla_compliance_rate",

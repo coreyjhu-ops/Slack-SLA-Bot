@@ -10,12 +10,17 @@ The current demo SLA is compressed for live presentation:
 - One warning mention at about 25 seconds.
 - Breach and manager escalation at about 40 seconds if no valid employee response is detected.
 
+The product logic is designed so the same code path can move beyond the live demo timing. Slack events and cases are idempotent, employee replies are validated before stopping the SLA clock, breached cases can still be recovered by a late response, and dashboard compliance is calculated from completed cases rather than inflating results with still-open work.
+
 ## What This Project Includes
 
 - Slack Socket Mode bot using Slack Bolt for Python.
 - Gemini AI classification for customer messages.
 - Rule-based fallback if `GEMINI_API_KEY` is missing or Gemini fails.
 - Gemini AI matching for employee top-level channel replies against recent open cases.
+- Substantive thread-reply validation so short acknowledgements do not count as real first responses.
+- Recovered case lifecycle for late employee responses after an SLA breach.
+- Idempotent Slack message and case storage to protect against duplicate Slack event deliveries.
 - Thread-based first response tracking.
 - SQLite local database.
 - Streamlit manager dashboard with SLA KPIs, sentiment, priority, response source, and AI reason.

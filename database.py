@@ -116,6 +116,7 @@ def init_db(path: str | None = None) -> None:
     with get_connection(path) as conn:
         conn.executescript(SCHEMA)
         migrate_db(conn)
+        ensure_unique_indexes(conn)
 
 
 def migrate_db(conn: sqlite3.Connection) -> None:
@@ -128,10 +129,45 @@ def migrate_db(conn: sqlite3.Connection) -> None:
             conn.execute(statement)
 
 
+def ensure_unique_indexes(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        DELETE FROM messages
+        WHERE id NOT IN (
+            SELECT MIN(id)
+            FROM messages
+            GROUP BY slack_channel_id, slack_message_ts
+        )
+        """
+    )
+    conn.execute(
+        """
+        DELETE FROM sla_cases
+        WHERE rowid NOT IN (
+            SELECT MIN(rowid)
+            FROM sla_cases
+            GROUP BY slack_channel_id, customer_message_ts
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_channel_ts
+        ON messages(slack_channel_id, slack_message_ts)
+        """
+    )
+    conn.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_cases_channel_customer_ts
+        ON sla_cases(slack_channel_id, customer_message_ts)
+        """
+    )
+
+
 def insert_message(conn: sqlite3.Connection, message: dict) -> None:
     conn.execute(
         """
-        INSERT INTO messages (
+        INSERT OR IGNORE INTO messages (
             slack_channel_id, slack_channel_name, slack_message_ts, thread_ts,
             user_id, user_role, text, is_customer, is_bot, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -151,11 +187,34 @@ def insert_message(conn: sqlite3.Connection, message: dict) -> None:
     )
 
 
+def find_case_by_customer_message(
+    conn: sqlite3.Connection,
+    channel_id: str,
+    customer_message_ts: str,
+):
+    return conn.execute(
+        """
+        SELECT * FROM sla_cases
+        WHERE slack_channel_id = ? AND customer_message_ts = ?
+        LIMIT 1
+        """,
+        (channel_id, customer_message_ts),
+    ).fetchone()
+
+
 def create_case(conn: sqlite3.Connection, case: dict) -> str:
+    existing = find_case_by_customer_message(
+        conn,
+        case["slack_channel_id"],
+        case["customer_message_ts"],
+    )
+    if existing:
+        return existing["case_id"]
+
     case_id = case.get("case_id") or f"SLA-{uuid.uuid4().hex[:8].upper()}"
     conn.execute(
         """
-        INSERT INTO sla_cases (
+        INSERT OR IGNORE INTO sla_cases (
             case_id, slack_channel_id, slack_channel_name, customer_message_ts,
             thread_ts, customer_user_id, message_text, assigned_owner_user_id,
             priority, needs_response, sentiment, ai_reason, classifier_source,
@@ -228,10 +287,11 @@ def mark_first_response(
     response_match_reason: str | None = None,
     response_match_confidence: float | None = None,
 ) -> None:
+    status = "recovered" if breached else "acknowledged"
     conn.execute(
         """
         UPDATE sla_cases
-        SET status = 'acknowledged',
+        SET status = ?,
             first_response_at = ?,
             response_time_seconds = ?,
             breached = ?,
@@ -242,6 +302,7 @@ def mark_first_response(
         WHERE case_id = ?
         """,
         (
+            status,
             first_response_at,
             response_time_seconds,
             int(breached),
@@ -259,7 +320,7 @@ def mark_breached(conn: sqlite3.Connection, case_id: str) -> None:
         """
         UPDATE sla_cases
         SET status = 'breached', breached = 1, escalated = 1
-        WHERE case_id = ?
+        WHERE case_id = ? AND status = 'open'
         """,
         (case_id,),
     )

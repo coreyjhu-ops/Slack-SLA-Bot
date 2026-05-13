@@ -42,7 +42,7 @@ class SlackMessenger:
         return self.post_thread_reply(
             case["slack_channel_id"],
             case["thread_ts"],
-            "SLA case created. First response due within the 40-second demo deadline.",
+            "SLA case created. First response is now being tracked against the configured deadline.",
         )
 
     def post_warning(self, case: dict[str, Any]) -> str | None:
@@ -52,14 +52,14 @@ class SlackMessenger:
             case["slack_channel_id"],
             case["thread_ts"],
             f"⚠️ {mention}this customer request is close to breaching SLA. "
-            "Please respond before the 40-second demo deadline.",
+            "Please respond before the configured deadline.",
         )
 
     def post_breach_thread_notice(self, case: dict[str, Any]) -> str | None:
         return self.post_thread_reply(
             case["slack_channel_id"],
             case["thread_ts"],
-            "🚨 SLA breach: This customer request exceeded the 40-second demo first response SLA.",
+            "🚨 SLA breach: This customer request exceeded the configured first-response SLA.",
         )
 
     def post_escalation(self, case: dict[str, Any], manager_user_id: str | None) -> str | None:
@@ -72,7 +72,7 @@ class SlackMessenger:
         channel_name = case.get("slack_channel_name") or case.get("slack_channel_id")
         text = (
             f"{manager}🚨 SLA breached for case #{case.get('case_id')} in #{channel_name}.\n"
-            "No valid employee response was detected within 40 seconds.\n"
+            "No valid employee response was detected before the configured deadline.\n"
             f"Channel: #{channel_name}\n"
             f"Owner: {owner_text}\n"
             f"Customer request: \"{message_excerpt(case.get('message_text') or '')}\"\n"
